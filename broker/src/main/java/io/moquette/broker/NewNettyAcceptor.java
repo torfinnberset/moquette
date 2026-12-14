@@ -53,9 +53,9 @@ import javax.net.ssl.SSLEngine;
 import java.net.BindException;
 import java.net.InetSocketAddress;
 import java.net.SocketAddress;
-import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.Optional;
 import java.util.concurrent.TimeUnit;
 
@@ -129,7 +129,7 @@ class NewNettyAcceptor {
 
     private EventLoopGroup bossGroup;
     private EventLoopGroup workerGroup;
-    private final Map<String, Integer> ports = new HashMap<>();
+    private final Map<String, Integer> ports = new ConcurrentHashMap<>();
     private BytesMetricsCollector bytesMetricsCollector = new BytesMetricsCollector();
     private MessageMetricsCollector metricsCollector = new MessageMetricsCollector();
 
@@ -219,9 +219,12 @@ class NewNettyAcceptor {
             // Bind and start to accept incoming connections.
             ChannelFuture f = b.bind(host, port);
             LOG.info("Server bound to host={}, port={}, protocol={}", host, port, protocol);
-            f.sync()
-                .addListener(new LocalPortReaderFutureListener(protocol))
-                .addListener(FIRE_EXCEPTION_ON_FAILURE);
+            // The bind is complete after sync(), so the bound port is read here, on the calling thread.
+            // A listener added to the complete future runs later on the event loop: getPort() could then
+            // return 0 right after the server start, or read the map while the listener changed it.
+            f.sync();
+            new LocalPortReaderFutureListener(protocol).operationComplete(f);
+            f.addListener(FIRE_EXCEPTION_ON_FAILURE);
         } catch (Exception ex) {
             if (ex instanceof BindException) {
                LOG.error("Cannot bind to port: " + port, ex);
@@ -234,11 +237,11 @@ class NewNettyAcceptor {
     }
 
     public int getPort() {
-        return ports.computeIfAbsent(PLAIN_MQTT_PROTO, i -> 0);
+        return ports.getOrDefault(PLAIN_MQTT_PROTO, 0);
     }
 
     public int getSslPort() {
-        return ports.computeIfAbsent(SSL_MQTT_PROTO, i -> 0);
+        return ports.getOrDefault(SSL_MQTT_PROTO, 0);
     }
 
     private void initializePlainTCPTransport(NewNettyMQTTHandler handler, IConfig props, BrokerConfiguration brokerConfiguration) {
