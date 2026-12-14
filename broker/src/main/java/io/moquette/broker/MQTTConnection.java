@@ -26,6 +26,7 @@ import io.netty.channel.Channel;
 import io.netty.channel.ChannelFuture;
 import io.netty.channel.ChannelFutureListener;
 import io.netty.channel.ChannelPipeline;
+import io.netty.channel.ChannelPromise;
 import io.netty.handler.codec.mqtt.*;
 import io.netty.handler.codec.mqtt.MqttMessageBuilders.ConnAckPropertiesBuilder;
 import io.netty.handler.ssl.SslHandler;
@@ -387,7 +388,13 @@ final class MQTTConnection {
             connAckBuilder.properties(ackProperties);
         }
         final MqttConnAckMessage ackMessage = connAckBuilder.build();
-        channel.writeAndFlush(ackMessage).addListener(new ChannelFutureListener() {
+        // The listener goes on the promise before the write starts. The event loop of the channel then
+        // runs it as soon as the CONNACK is written, before it reads the next packet of the client.
+        // A listener added after writeAndFlush returns can find the write complete, and Netty then
+        // queues the listener as a task. The event loop can read the client's first SUBSCRIBE or
+        // PUBLISH before that task runs: it sees connected false and drops the connection.
+        final ChannelPromise connAckWritten = channel.newPromise();
+        connAckWritten.addListener(new ChannelFutureListener() {
             @Override
             public void operationComplete(ChannelFuture future) throws Exception {
                 if (future.isSuccess()) {
@@ -429,6 +436,7 @@ final class MQTTConnection {
 
             }
         });
+        channel.writeAndFlush(ackMessage, connAckWritten);
     }
 
     /**
